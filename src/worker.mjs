@@ -79,10 +79,28 @@ const PAID = {
   trending: { amount: '3000', price: '$0.003' },
 };
 
+/** Per-IP warm-up rate limit: max 8 warm-ups per minute per IP (in-memory). */
+function createWarmLimiter(maxPerMin = 8) {
+  const map = new Map();
+  return (ip) => {
+    const now = Date.now();
+    const entry = map.get(ip);
+    if (entry && now - entry.at < 60000) {
+      if (entry.n >= maxPerMin) return false;
+      entry.n += 1;
+      return true;
+    }
+    if (map.size > 1000) map.clear();
+    map.set(ip, { at: now, n: 1 });
+    return true;
+  };
+}
+
 export function createWorkerApp(config = {}, deps = {}) {
   const cfg = { ...workerConfig, ...config };
   const fetchImpl = deps.fetchImpl ?? fetch;
   const cache = createCache(cfg.cacheTtlMs, deps.kv ?? null);
+  const warmAllowed = deps.warmLimiter ?? createWarmLimiter();
   const facilitator = deps.facilitator ?? plainFacilitator(cfg.facilitatorUrl);
   const resourceServer = new x402ResourceServer(facilitator).register(cfg.network, new ExactEvmScheme());
   let initPromise = null;
@@ -190,10 +208,13 @@ export function createWorkerApp(config = {}, deps = {}) {
       c.set('tokenChain', chain?.trim() || undefined);
       // Warm the upstream cache during the unpaid probe (ctx.waitUntil) so the
       // paid call right after usually hits the cache instead of paying first
-      // and then failing on a rate-limited upstream.
+      // and then failing on a rate-limited upstream. Per-IP rate-limited so
+      // attackers can't burn the upstream/KV quota for free.
       const addr0 = c.get('tokenAddress');
-      if (addr0 && typeof c.executionCtx?.waitUntil === 'function') {
-        c.executionCtx.waitUntil(dexOne(addr0, c.get('tokenChain')).catch(() => {}));
+      if (addr0 && warmAllowed(c.req.header('cf-connecting-ip') ?? 'unknown')) {
+        try {
+          c.executionCtx.waitUntil(dexOne(addr0, c.get('tokenChain')).catch(() => {}));
+        } catch { /* no ExecutionContext (tests/dev) → skip warm-up */ }
       }
     } else if (path === '/v1/trending') {
       const chain = c.req.query('chain')?.trim() || 'base';
@@ -218,8 +239,12 @@ export function createWorkerApp(config = {}, deps = {}) {
     const address = c.get('tokenAddress');
     const chain = c.get('tokenChain');
     try {
-      const chainIdForSourcify = { base: 8453, bsc: 56, eth: 1, arb: 42161, polygon: 137 }[chain ?? 'base'] ?? null;
       const { value: dex, state } = await dexOne(address, chain);
+      // Sourcify: use the explicit chain if given, else the chain of the found
+      // DexScreener pair — never silently assume Base (unfair unverified penalty).
+      const DS_TO_SOURCIFY = { base: 8453, bsc: 56, ethereum: 1, eth: 1, arbitrum: 42161, arb: 42161, polygon: 137 };
+      const chainHint = chain ?? dex?.chainId;
+      const chainIdForSourcify = DS_TO_SOURCIFY[chainHint] ?? null;
       const sourcify = isValidAddress(address) && chainIdForSourcify
         ? await cache.get(`sc:${chainIdForSourcify}:${address.toLowerCase()}`, () => fetchSourcify(address, chainIdForSourcify, fetchImpl))
         : null;
@@ -331,7 +356,6 @@ export default {
       ...(env.PUBLIC_ORIGIN ? { publicOrigin: env.PUBLIC_ORIGIN } : {}),
     }, {
       kv: env.CACHE ?? null,
-      facilitatorAuth: env.CIRCLE_API_KEY ? undefined : undefined,
     });
     const seller = env.SELLER_ADDRESS || '0xAe9ad223a1D4e9ADecFd3BD8363f1b8Ea4e0d512';
     return withPayToInBody(await app.fetch(request, env, ctx), seller);

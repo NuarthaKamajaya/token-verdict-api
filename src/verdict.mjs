@@ -70,11 +70,13 @@ export async function fetchDexData(address, chain, fetchImpl) {
     if (!r.ok) throw Object.assign(new Error(`dexscreener HTTP ${r.status}`), { code: 'upstream_error', status: 502 });
     const j = await r.json();
     const pairs = Array.isArray(j?.pairs) ? j.pairs : [];
+    // DexScreener chainIds differ from our short aliases (eth→ethereum, arb→arbitrum)
+    const dsChain = { eth: 'ethereum', arb: 'arbitrum' }[chain] ?? chain;
     const addrLower = address.trim().toLowerCase();
     // Only pairs where the queried token is the BASE token (else we'd return
     // another token's market when our token is merely the quote side).
     const mine = pairs.filter((p) => p.baseToken?.address?.toLowerCase() === addrLower);
-    const scoped = chain ? mine.filter((p) => p.chainId === chain) : mine;
+    const scoped = dsChain ? mine.filter((p) => p.chainId === dsChain) : mine;
     const pool = scoped.length ? scoped : mine;
     if (!pool.length) return null;
     // Prefer the pair with the most liquidity (main market for the token).
@@ -96,7 +98,7 @@ export async function fetchSourcify(address, chainId, fetchImpl) {
   } catch {
     return null; // Sourcify down → treat as unknown, never block the verdict
   }
-  if (!r.ok) return { verified: false };
+  if (!r.ok) return null; // unverifiable (404 / chain unsupported) → neutral, no penalty
   const j = await r.json().catch(() => null);
   if (!j) return { verified: false };
   return { verified: Boolean(j.match), contractName: j.contract?.name ?? null };
@@ -154,12 +156,14 @@ export function buildVerdict(dex, sourcify, now = Date.now()) {
     else add('pair_age_days', ageDays, 'dexscreener', 'young', 0);
   }
 
-  // 24h price action
-  if (chg >= 500) add('price_change_24h', chg, 'dexscreener', 'extreme-pump', -5);
+  // 24h price action — only when known
+  if ((dex.priceChange?.h24 ?? null) != null) {
+    if (chg >= 500) add('price_change_24h', chg, 'dexscreener', 'extreme-pump', -5);
   else if (chg <= -70) add('price_change_24h', chg, 'dexscreener', 'dumping', -15);
   else if (chg >= 25) add('price_change_24h', chg, 'dexscreener', 'hot', 3);
   else if (chg <= -40) add('price_change_24h', chg, 'dexscreener', 'bleeding', -8);
   else add('price_change_24h', chg, 'dexscreener', 'normal', 0);
+  }
 
   // Transaction activity — only when known
   if (dex.txns?.h24 != null) {
