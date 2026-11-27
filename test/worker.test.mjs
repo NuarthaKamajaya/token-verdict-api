@@ -101,7 +101,8 @@ describe('worker routes', () => {
     expect(j.grade).toBe('A');
     expect(j.market.symbol).toBe('USDC');
     expect(j.roast).toContain('looks alive');
-    expect(r.headers.get('x-cache')).toBe('miss');
+    // synchronous warm-up in the pre-gate populated the cache before the paid call
+    expect(r.headers.get('x-cache')).toBe('hit');
   });
   it('price returns snapshot', async () => {
     const r = await appWith(PAIR).fetch(req('/v1/price?address=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'));

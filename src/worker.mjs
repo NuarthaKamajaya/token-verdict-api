@@ -206,15 +206,13 @@ export function createWorkerApp(config = {}, deps = {}) {
         return c.json({ error: 'invalid_chain', message: `chain must be one of: ${Object.keys(CHAINS).join(', ')}` }, 400);
       }
       c.set('tokenChain', chain?.trim() || undefined);
-      // Warm the upstream cache during the unpaid probe (ctx.waitUntil) so the
-      // paid call right after usually hits the cache instead of paying first
-      // and then failing on a rate-limited upstream. Per-IP rate-limited so
-      // attackers can't burn the upstream/KV quota for free.
+      // Warm the upstream cache SYNCHRONOUSLY before the payment gate: the
+      // buyer's paid call then hits the cache instead of paying first and
+      // failing on a rate-limited upstream. Per-IP rate-limited so attackers
+      // can't burn the upstream/KV quota for free (max 8/min/IP).
       const addr0 = c.get('tokenAddress');
       if (addr0 && warmAllowed(c.req.header('cf-connecting-ip') ?? 'unknown')) {
-        try {
-          c.executionCtx.waitUntil(dexOne(addr0, c.get('tokenChain')).catch(() => {}));
-        } catch { /* no ExecutionContext (tests/dev) → skip warm-up */ }
+        await dexOne(addr0, c.get('tokenChain')).catch(() => {});
       }
     } else if (path === '/v1/trending') {
       const chain = c.req.query('chain')?.trim() || 'base';
