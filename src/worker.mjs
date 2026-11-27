@@ -281,8 +281,8 @@ export function createWorkerApp(config = {}, deps = {}) {
       const { value: items, state } = await cache.get(`trend:${chain}:${q ?? ''}`, async () => {
         const url = `https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(q ?? chain)}`;
         let r = null;
-        for (let attempt = 0; attempt < 4; attempt++) {
-          if (attempt > 0) await new Promise((res) => setTimeout(res, [1000, 3000, 6000][attempt - 1] + Math.floor(Math.random() * 300)));
+        for (let attempt = 0; attempt < 5; attempt++) {
+          if (attempt > 0) await new Promise((res) => setTimeout(res, [1000, 3000, 6000, 10000][attempt - 1] + Math.floor(Math.random() * 300)));
           try {
             r = await fetchImpl(url, { signal: AbortSignal.timeout(12000), headers: { Accept: 'application/json' } });
             if (r.status !== 429) break;

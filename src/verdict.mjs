@@ -56,8 +56,8 @@ export async function fetchGeckoData(address, chain, fetchImpl) {
 export async function fetchDexData(address, chain, fetchImpl) {
   let url = `https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(address.trim())}`;
   let lastErr = null;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    if (attempt > 0) await new Promise((res) => setTimeout(res, [1000, 3000, 6000][attempt - 1] + Math.floor(Math.random() * 300)));
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (attempt > 0) await new Promise((res) => setTimeout(res, [1000, 3000, 6000, 10000][attempt - 1] + Math.floor(Math.random() * 300)));
     let r;
     try {
       r = await fetchImpl(url, { signal: AbortSignal.timeout(12000), headers: { Accept: 'application/json' } });
