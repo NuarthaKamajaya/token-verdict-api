@@ -155,7 +155,7 @@ describe('worker routes', () => {
   it('manifest advertises all paid resources', async () => {
     const r = await appWith(PAIR).fetch(req('/.well-known/x402', false));
     const j = await r.json();
-    expect(j.resources.map((x) => x.resource)).toHaveLength(3);
+    expect(j.resources.map((x) => x.resource)).toHaveLength(4);
     expect(j.resources.every((x) => x.accepts[0].payTo)).toBe(true);
   });
 });

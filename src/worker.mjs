@@ -77,6 +77,7 @@ const PAID = {
   verdict: { amount: '10000', price: '$0.01' }, // $0.01
   price: { amount: '2000', price: '$0.002' },
   trending: { amount: '3000', price: '$0.003' },
+  pro: { amount: '15000', price: '$0.015' },
 };
 
 /** Per-IP warm-up rate limit: max 8 warm-ups per minute per IP (in-memory). */
@@ -137,6 +138,7 @@ export function createWorkerApp(config = {}, deps = {}) {
       'GET /v1/verdict': routeCfg(PAID.verdict, 'Token Verdict API — rules-based verdict (score, grade, roast) for any token, from live DexScreener market data + Sourcify contract verification'),
       'GET /v1/price': routeCfg(PAID.price, 'Token Verdict API — live market snapshot: price, liquidity, volume 24h, price change, dex, pair link'),
       'GET /v1/trending': routeCfg(PAID.trending, 'Token Verdict API — trending tokens on a chain (DexScreener search, top liquidity movers)'),
+      'GET /v1/pro': routeCfg(PAID.pro, 'Token Verdict Pro — rules-based verdict PLUS an LLM-written narrative analysis (Groq gpt-oss-120b) of the token\'s signals'),
     },
     resourceServer,
     undefined,
@@ -184,6 +186,7 @@ export function createWorkerApp(config = {}, deps = {}) {
       { resource: `${origin(c)}/v1/verdict`, method: 'GET', description: 'Token Verdict — rules-based score, grade & roast for any token (DexScreener + Sourcify)', accepts: [acceptsWire(PAID.verdict.amount)] },
       { resource: `${origin(c)}/v1/price`, method: 'GET', description: 'Token Verdict — live market snapshot: price, liquidity, volume, dex, pair link', accepts: [acceptsWire(PAID.price.amount)] },
       { resource: `${origin(c)}/v1/trending`, method: 'GET', description: 'Token Verdict — trending tokens on a chain by liquidity', accepts: [acceptsWire(PAID.trending.amount)] },
+      { resource: `${origin(c)}/v1/pro`, method: 'GET', description: 'Token Verdict Pro — verdict + LLM narrative analysis of the signals (Groq gpt-oss-120b)', accepts: [acceptsWire(PAID.pro.amount)] },
     ],
   }));
 
@@ -192,7 +195,7 @@ export function createWorkerApp(config = {}, deps = {}) {
   // present-but-invalid input → honest 400.
   app.use('/v1/*', async (c, next) => {
     const { path } = c.req;
-    if (path === '/v1/verdict' || path === '/v1/price') {
+    if (path === '/v1/verdict' || path === '/v1/price' || path === '/v1/pro') {
       const address = c.req.query('address');
       if (address === undefined || address.trim() === '') {
         // bare unpaid probe → fall through to payment gate
@@ -210,6 +213,7 @@ export function createWorkerApp(config = {}, deps = {}) {
       // buyer's paid call then hits the cache instead of paying first and
       // failing on a rate-limited upstream. Per-IP rate-limited so attackers
       // can't burn the upstream/KV quota for free (max 8/min/IP).
+      // Warm-up applies to verdict/pro/price alike (all share the dex cache).
       const addr0 = c.get('tokenAddress');
       if (addr0 && warmAllowed(c.req.header('cf-connecting-ip') ?? 'unknown')) {
         await dexOne(addr0, c.get('tokenChain')).catch(() => {});
@@ -254,6 +258,70 @@ export function createWorkerApp(config = {}, deps = {}) {
         token: dex ? { symbol: dex.baseToken?.symbol ?? null, name: dex.baseToken?.name ?? null } : null,
         market: priceSnapshot(dex),
         ...verdict,
+      });
+    } catch (e) {
+      return c.json({ error: e.code ?? 'upstream_error', message: e.message }, e.status ?? 502);
+    }
+  });
+
+  // Groq LLM narrative — injected via deps.llm (tests) or env.GROQ_API_KEY.
+  async function llmNarrative(verdict, depsLlm, env) {
+    if (depsLlm) return depsLlm(verdict);
+    const key = env?.GROQ_API_KEY;
+    if (!key) return { analysis: null, note: 'LLM backend not configured' };
+    const signalsBrief = verdict.signals.map((s) => `${s.signal}: ${JSON.stringify(s.value)} (${s.effect})`).join('; ');
+    const prompt = `Respond with JSON only. You are a blunt crypto-market analyst. Given this rules-based verdict data, write: (1) "analysis": 3-5 sentence narrative explaining what the signals mean together, honest and specific; (2) "roast": one witty but factual one-liner roast of this token (max 25 words). Do NOT invent numbers — only use the data given. Not financial advice.\nDATA: verdict=${verdict.verdict}, score=${verdict.score}, grade=${verdict.grade}. ${signalsBrief}`;
+    try {
+      const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+        body: JSON.stringify({
+          model: 'openai/gpt-oss-120b',
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.7,
+          max_tokens: 400,
+        }), // no response_format: gpt-oss (reasoning) often fails json_object; we parse JSON out of the text instead
+        signal: AbortSignal.timeout(25000),
+      });
+      if (!r.ok) return { analysis: null, note: `LLM upstream HTTP ${r.status}: ${(await r.text()).slice(0, 160)}` };
+      const j = await r.json();
+      const content = j.choices?.[0]?.message?.content ?? '';
+      let parsed = {};
+      const m = content.match(/\{[\s\S]*\}/); // first {...} block in the text
+      try { parsed = JSON.parse(m ? m[0] : content); } catch { parsed = { analysis: content.slice(0, 800) || null }; }
+      return { analysis: parsed.analysis ?? null, roast_pro: parsed.roast ?? null };
+    } catch (e) {
+      return { analysis: null, note: `LLM unavailable: ${e.message}` };
+    }
+  }
+
+  app.get('/v1/pro', async (c) => {
+    const address = c.get('tokenAddress');
+    const chain = c.get('tokenChain');
+    try {
+      const { value: dex } = await dexOne(address, chain);
+      const DS_TO_SOURCIFY = { base: 8453, bsc: 56, ethereum: 1, eth: 1, arbitrum: 42161, arb: 42161, polygon: 137 };
+      const chainHint = chain ?? dex?.chainId;
+      const chainIdForSourcify = DS_TO_SOURCIFY[chainHint] ?? null;
+      const sourcify = isValidAddress(address) && chainIdForSourcify
+        ? await cache.get(`sc:${chainIdForSourcify}:${address.toLowerCase()}`, () => fetchSourcify(address, chainIdForSourcify, fetchImpl))
+        : null;
+      const verdict = buildVerdict(dex, sourcify);
+      // LLM result cached too (LLM calls are the scarce resource — free tier 1000/day).
+      const { value: llm, state: llmState } = await cache.get(
+        `pro:${address.toLowerCase()}:${verdict.score}:${verdict.grade}`,
+        () => llmNarrative(verdict, deps.llm, c.env),
+      );
+      return c.json({
+        address,
+        ...(chain ? { chain } : {}),
+        token: dex ? { symbol: dex.baseToken?.symbol ?? null, name: dex.baseToken?.name ?? null } : null,
+        market: priceSnapshot(dex),
+        ...verdict,
+        roast: llm.roast_pro ?? verdict.roast,
+        ai_analysis: llm.analysis,
+        ...(llm.note ? { llm_note: llm.note } : {}),
+        llm: { provider: 'groq', model: 'openai/gpt-oss-120b', cached: llmState === 'hit' },
       });
     } catch (e) {
       return c.json({ error: e.code ?? 'upstream_error', message: e.message }, e.status ?? 502);
