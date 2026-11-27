@@ -1,0 +1,15 @@
+{
+  // Cloudflare Workers config — Token Verdict API (x402 paid API on Base).
+  // Deploy: npx wrangler deploy. No secrets in this file.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "token-verdict-api",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-11-20",
+  "compatibility_flags": ["nodejs_compat"],
+  "kv_namespaces": [
+    { "binding": "CACHE", "id": "cb542dc8926541f8949190c11a8fc492" }
+  ],
+  "vars": {
+    "FACILITATOR_URL": "https://facilitator.payai.network"
+  }
+}

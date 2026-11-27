@@ -1,0 +1,20 @@
+{
+  "name": "token-verdict-api",
+  "version": "1.0.0",
+  "description": "Token Verdict API — instant rules-based verdict (score, grade, roast) for any EVM token with live market data; x402 USDC paid API on Base",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "engines": { "node": ">=20" },
+  "license": "MIT",
+  "dependencies": {
+    "@x402/core": "^2.32.0",
+    "@x402/evm": "^2.32.0",
+    "@x402/hono": "^2.32.0",
+    "hono": "^4.13.22"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2"
+  }
+}
